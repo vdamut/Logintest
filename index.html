@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Login Test</title>
+<!-- Google Identity Services -->
+<script src="https://accounts.google.com/gsi/client" async defer></script>
+<!-- Microsoft MSAL (covers Outlook, Hotmail, Live and work/school accounts) -->
+<script src="https://cdn.jsdelivr.net/npm/@azure/msal-browser@3.30.0/lib/msal-browser.min.js"></script>
+<style>
+  body { font-family: system-ui, sans-serif; background:#f4f5f7; margin:0; display:flex; min-height:100vh; align-items:center; justify-content:center; }
+  .card { background:#fff; padding:32px; border-radius:12px; box-shadow:0 4px 20px rgba(0,0,0,.08); width:340px; text-align:center; }
+  h1 { font-size:20px; margin:0 0 20px; }
+  .btn { display:flex; align-items:center; justify-content:center; gap:10px; width:100%; height:40px; border:1px solid #dadce0; background:#fff; border-radius:4px; font-size:14px; cursor:pointer; margin-top:12px; }
+  .btn:hover { background:#f8f9fa; }
+  #google-btn { display:flex; justify-content:center; }
+  #profile img { width:72px; height:72px; border-radius:50%; }
+  #profile p { margin:6px 0; }
+  .muted { color:#666; font-size:13px; }
+  .warn { background:#fff4e5; color:#8a5300; padding:10px; border-radius:6px; font-size:13px; margin-bottom:12px; text-align:left; }
+  pre { text-align:left; font-size:11px; background:#f4f5f7; padding:8px; border-radius:6px; overflow:auto; max-height:160px; }
+</style>
+</head>
+<body>
+<div class="card">
+  <div id="login-view">
+    <h1>Sign in</h1>
+    <div id="config-warn"></div>
+    <div id="google-btn"></div>
+    <button class="btn" id="ms-btn">
+      <svg width="18" height="18" viewBox="0 0 21 21"><rect x="1" y="1" width="9" height="9" fill="#f25022"/><rect x="11" y="1" width="9" height="9" fill="#7fba00"/><rect x="1" y="11" width="9" height="9" fill="#00a4ef"/><rect x="11" y="11" width="9" height="9" fill="#ffb900"/></svg>
+      Sign in with Microsoft
+    </button>
+    <p class="muted">Nothing is stored on a server. Your session lives in this browser only.</p>
+  </div>
+
+  <div id="profile" hidden>
+    <img id="p-pic" alt="">
+    <h1 id="p-name"></h1>
+    <p id="p-email"></p>
+    <p class="muted" id="p-provider"></p>
+    <details><summary class="muted">Token claims</summary><pre id="p-claims"></pre></details>
+    <button class="btn" id="logout-btn">Sign out</button>
+  </div>
+</div>
+
+<script>
+// ====== 1. PASTE YOUR CLIENT IDs HERE ======
+const GOOGLE_CLIENT_ID    = "YOUR_GOOGLE_CLIENT_ID.apps.googleusercontent.com";
+const MICROSOFT_CLIENT_ID = "YOUR_MICROSOFT_APPLICATION_CLIENT_ID";
+// ===========================================
+
+const REDIRECT_URI = window.location.origin + window.location.pathname;
+
+function decodeJwt(token) {
+  const part = token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
+  const json = decodeURIComponent(atob(part).split("").map(c => "%" + ("00" + c.charCodeAt(0).toString(16)).slice(-2)).join(""));
+  return JSON.parse(json);
+}
+
+function showProfile(provider, claims) {
+  const user = {
+    provider,
+    name: claims.name || claims.preferred_username || "User",
+    email: claims.email || claims.preferred_username || "",
+    picture: claims.picture || "",
+    claims
+  };
+  try { sessionStorage.setItem("user", JSON.stringify(user)); } catch (e) {}
+  render(user);
+}
+
+function render(user) {
+  document.getElementById("login-view").hidden = !!user;
+  document.getElementById("profile").hidden = !user;
+  if (!user) return;
+  const pic = document.getElementById("p-pic");
+  pic.hidden = !user.picture;
+  pic.src = user.picture || "";
+  document.getElementById("p-name").textContent = "Hello, " + user.name;
+  document.getElementById("p-email").textContent = user.email;
+  document.getElementById("p-provider").textContent = "Signed in with " + user.provider;
+  document.getElementById("p-claims").textContent = JSON.stringify(user.claims, null, 2);
+}
+
+// ---- Config check ----
+const warnings = [];
+if (GOOGLE_CLIENT_ID.startsWith("YOUR_")) warnings.push("Google client ID not set.");
+if (MICROSOFT_CLIENT_ID.startsWith("YOUR_")) warnings.push("Microsoft client ID not set.");
+if (location.protocol === "file:") warnings.push("Open this through http://localhost:3000, not by double-clicking the file.");
+if (warnings.length) {
+  warnings.push("Register these with the providers:<br>Google origin: <b>" + location.origin + "</b><br>Microsoft SPA redirect URI: <b>" + REDIRECT_URI + "</b>");
+  document.getElementById("config-warn").innerHTML = '<div class="warn">' + warnings.join("<br>") + "</div>";
+}
+
+// ---- Google ----
+window.addEventListener("load", () => {
+  if (!window.google || GOOGLE_CLIENT_ID.startsWith("YOUR_")) return;
+  google.accounts.id.initialize({
+    client_id: GOOGLE_CLIENT_ID,
+    callback: (resp) => showProfile("Google", decodeJwt(resp.credential))
+  });
+  google.accounts.id.renderButton(document.getElementById("google-btn"),
+    { theme: "outline", size: "large", width: 276, text: "signin_with" });
+});
+
+// ---- Microsoft ----
+let msal = null;
+if (!MICROSOFT_CLIENT_ID.startsWith("YOUR_")) {
+  msal = msal_lib();
+}
+function msal_lib() {
+  return new window.msal.PublicClientApplication({
+    auth: {
+      clientId: MICROSOFT_CLIENT_ID,
+      authority: "https://login.microsoftonline.com/common", // personal + work accounts
+      redirectUri: REDIRECT_URI
+    },
+    cache: { cacheLocation: "sessionStorage" }
+  });
+}
+document.getElementById("ms-btn").onclick = async () => {
+  if (!msal) { alert("Set MICROSOFT_CLIENT_ID first."); return; }
+  try {
+    await msal.initialize();
+    const result = await msal.loginPopup({ scopes: ["openid", "profile", "email"], prompt: "select_account" });
+    showProfile("Microsoft", result.idTokenClaims);
+  } catch (e) {
+    console.error(e);
+    alert("Microsoft sign-in failed: " + e.message);
+  }
+};
+
+// ---- Sign out ----
+document.getElementById("logout-btn").onclick = async () => {
+  let user = null;
+  try { user = JSON.parse(sessionStorage.getItem("user")); sessionStorage.removeItem("user"); } catch (e) {}
+  if (user && user.provider === "Google" && window.google) google.accounts.id.disableAutoSelect();
+  if (user && user.provider === "Microsoft" && msal) {
+    await msal.initialize();
+    const acct = msal.getAllAccounts()[0];
+    if (acct) msal.clearCache ? await msal.clearCache({ account: acct }) : null;
+  }
+  render(null);
+};
+
+// ---- Restore session on refresh ----
+try { const saved = JSON.parse(sessionStorage.getItem("user")); if (saved) render(saved); } catch (e) {}
+</script>
+</body>
+</html>
